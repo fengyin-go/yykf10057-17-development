@@ -32,16 +32,29 @@ class Store:
 
     @contextmanager
     def edit(self, module):
+        """单模块写事务：校验、改动和落盘在一次 BEGIN IMMEDIATE 内完成。"""
+        with self.edit_many(module) as records:
+            yield records[module]
+
+    @contextmanager
+    def edit_many(self, *modules):
+        """跨模块写事务：一次加锁读取多个模块，全部改动一起提交。
+
+        替换办理必须把“核对在途校验 + 改写整套编排 + 发放回执”放在同一个
+        事务里，否则并发查询和执行端可能看到半套旧规则、半套新规则。
+        """
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            records = {module: self.read(db, module) for module in modules}
+            token = self.active.set((db, records))
             try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                yield records
+                for module, rows in records.items():
+                    db.execute(
+                        "INSERT INTO modules(name,records) VALUES (?,?) "
+                        "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+                        (module, json.dumps(rows, ensure_ascii=False)),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -58,8 +71,10 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, modules = active
+            if module in modules:
+                return modules[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

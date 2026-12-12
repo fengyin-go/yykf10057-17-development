@@ -12,6 +12,7 @@ from app.services.anomaly import AnomalyService
 from app.services.retry import RetryService
 from app.services.quarantine import QuarantineService
 from app.services.replay import ReplayService
+from app.services.replacement import ReplacementService
 from app.services.progress import ProgressService
 from app.services.window import WindowService
 from app.services.batch import BatchService
@@ -34,6 +35,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "retry": RetryService(),
     "quarantine": QuarantineService(),
     "replay": ReplayService(),
+    "replacement": ReplacementService(),
     "progress": ProgressService(),
     "window": WindowService(),
     "batch": BatchService(),

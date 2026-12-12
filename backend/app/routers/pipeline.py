@@ -64,13 +64,37 @@ def run_task(
     # 阶段 2
     progress_svc.update_pipeline_progress(task_ref, "claim_acquired", 2, 5)
 
-    # 3. ruleset：获取规则集编排
-    rs_info = ruleset_svc.get_ruleset_pipeline(ruleset_id)
-    if not rs_info.get("found"):
+    # 3. ruleset：获取规则集编排。
+    # 执行端只可使用逐套替换结果中已经生效的整份编排；execution_view 在同一
+    # 写事务里刷新批次、判定生效并读回整套编排，避免拿到半旧半新的规则。
+    replacement_svc = service_for("replacement")
+    snapshot = replacement_svc.execution_view(ruleset_id, exclude_task=task_id)
+    if not snapshot.get("found"):
         return ActionResult(ok=False, message=f"规则集 {ruleset_id} 不存在")
-    rule_ids = [int(r.get("id", 0)) for r in rs_info.get("rules", []) if r.get("id")]
+    ruleset_entry = snapshot.get("ruleset") or {}
+    rule_ids = list(snapshot.get("rule_ids") or [])
     if not rule_ids:
-        return ActionResult(ok=False, message="规则集中无有效规则")
+        return ActionResult(
+            ok=False,
+            message="规则集中无有效规则",
+            entry={
+                "task_id": task_id,
+                "replacement_waiting": snapshot.get("waiting_reason"),
+            },
+        )
+    rs_info = {
+        "ruleset": ruleset_entry,
+        "rules": [
+            rule for rule in (rule_svc.get_entry(rid) for rid in rule_ids) if rule
+        ],
+        "execution_order": ruleset_entry.get("执行顺序", "sequential"),
+        "blocking_strategy": ruleset_entry.get("阻断策略", "fail-fast"),
+        "found": True,
+        "replacement_waiting": snapshot.get("waiting_reason"),
+        "replacement_batch": snapshot.get("replacement_batch"),
+        "replacement_receipt": snapshot.get("replacement_receipt"),
+        "orchestration_revision": snapshot.get("revision"),
+    }
 
     # 3. rule：逐条执行规则
     rule_results = rule_svc.execute_rule_batch(rule_ids, dataset_ref)
@@ -116,6 +140,14 @@ def run_task(
             "anomalies": anomaly_result.get("count", 0),
             "retry_hint": retry_hint,
             "lease": lease,
+            "orchestration": {
+                "revision": rs_info.get("orchestration_revision"),
+                "rules": [str(r.get("规则名称")) for r in rs_info.get("rules", [])],
+                "rule_ids": rule_ids,
+                "replacement_batch": rs_info.get("replacement_batch"),
+                "replacement_receipt": rs_info.get("replacement_receipt"),
+                "replacement_waiting": rs_info.get("replacement_waiting"),
+            },
         },
     )
 
